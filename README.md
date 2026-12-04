@@ -72,3 +72,7 @@ Click the waveform icon in the menu bar for: Paste Last Dictation, hotkey choice
   ⌘V is posted, and the previous clipboard is restored.
 - **Hidden test modes:** `--selftest`, `--stress N` (random presses, cancels, device changes against the
   real mic) and `--hud-demo`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

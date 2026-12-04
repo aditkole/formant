@@ -1,0 +1,8 @@
+jiwer==4.0.0
+mlx_metal==0.32.5
+mlx_whisper==0.4.3
+mlx==0.32.5
+numpy==2.5.5
+parakeet_mlx==0.8.0
+psutil==7.2.2
+soundfile==0.14.0

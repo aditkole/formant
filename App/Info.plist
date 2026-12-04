@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Formant</string>
+    <key>CFBundleDisplayName</key><string>Formant</string>
+    <key>CFBundleIdentifier</key><string>com.localdictation.app</string>
+    <key>CFBundleExecutable</key><string>Formant</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.3.0</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>LSMinimumSystemVersion</key><string>26.4</string>
+    <key>LSUIElement</key><true/>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>NSMicrophoneUsageDescription</key><string>Formant listens only while you hold the dictation key. Audio never leaves your Mac.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Speech is transcribed on this Mac with Apple's on-device model.</string>
+</dict>
+</plist>

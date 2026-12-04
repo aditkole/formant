@@ -1,0 +1,20 @@
+# Build output
+.build/
+build/
+*.app
+.DS_Store
+.swiftpm/
+
+# Local-only notes
+PLAN.md
+
+# Benchmark data: audio, generated manifests and results can contain personal recordings/transcripts
+bench/audio/
+bench/dl/
+bench/results/
+bench/manifest.json
+bench/paths_*.tsv
+bench/t.py
+spike/results/
+__pycache__/
+*.pyc

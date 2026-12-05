@@ -278,8 +278,8 @@ final class HUD: NSObject {
     let model = HUDModel()
     private let panel: TopPanel
     private var hideWork: DispatchWorkItem?
-    static let showTime = 0.36   // seconds for the full drip, hidden → pill
-    static let hideTime = 0.26   // seconds to draw it back up
+    static let showTime = 0.22   // seconds for the full drip, hidden → pill
+    static let hideTime = 0.2    // seconds to draw it back up
 
     // Phase animation, stepped once per display refresh only while it runs.
     private var link: CADisplayLink?

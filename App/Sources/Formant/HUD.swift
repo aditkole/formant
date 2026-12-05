@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Liquid Glass droplet that drips out of the notch (or the bottom of the menu bar).
 ///
-/// One `phase` from 0 (hidden) to 1 (pill) drives the whole thing, frame by frame:
+/// One `phase` from 0 (hidden) to 1 (pill) drives the whole thing, frame by frame, along one smooth curve:
 /// a thin film of liquid spreads along the edge and sags into a curly-brace meniscus, gathers into a
 /// bead that stretches down on a neck, pinches off (the leftover drip snaps back up), and the free
 /// drop flattens into the pill with a wobble. Hiding runs the same film backwards.
@@ -65,7 +65,27 @@ private func clamp01(_ x: CGFloat) -> CGFloat { min(max(x, 0), 1) }
 private func seg(_ p: CGFloat, _ p0: CGFloat, _ p1: CGFloat) -> CGFloat { clamp01((p - p0) / (p1 - p0)) }
 private func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
 private func smooth(_ t: CGFloat) -> CGFloat { t * t * (3 - 2 * t) }
-private func easeOut(_ t: CGFloat) -> CGFloat { 1 - pow(1 - t, 3) }
+
+/// Monotone cubic through keyframes (Fritsch–Carlson): velocity stays continuous through every
+/// keyframe and nothing overshoots. Starts at full speed, eases to rest at the last keyframe.
+private func monotone(_ xs: [CGFloat], _ ys: [CGFloat], _ x: CGFloat) -> CGFloat {
+    let n = xs.count
+    if x <= xs[0] { return ys[0] }
+    if x >= xs[n - 1] { return ys[n - 1] }
+    let d = (0..<n - 1).map { (ys[$0 + 1] - ys[$0]) / (xs[$0 + 1] - xs[$0]) }
+    var m = [CGFloat](repeating: 0, count: n)
+    m[0] = d[0]
+    for i in 1..<n - 1 { m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2 }
+    for i in 0..<n - 1 {
+        if d[i] == 0 { m[i] = 0; m[i + 1] = 0; continue }
+        let a = m[i] / d[i], b = m[i + 1] / d[i], r = a * a + b * b
+        if r > 9 { let t = 3 / r.squareRoot(); m[i] = t * a * d[i]; m[i + 1] = t * b * d[i] }
+    }
+    let k = (0..<n - 1).last(where: { xs[$0] <= x }) ?? 0
+    let h = xs[k + 1] - xs[k], t = (x - xs[k]) / h, t2 = t * t, t3 = t2 * t
+    return (2 * t3 - 3 * t2 + 1) * ys[k] + (t3 - 2 * t2 + t) * h * m[k]
+        + (-2 * t3 + 3 * t2) * ys[k + 1] + (t3 - t2) * h * m[k + 1]
+}
 
 /// Where the liquid is at a given phase. Everything is mirror-symmetric about the centre line, so the
 /// outline is just a half-width per height:
@@ -76,23 +96,23 @@ private func easeOut(_ t: CGFloat) -> CGFloat { 1 - pow(1 - t, 3) }
 private struct Liquid {
     var S: CGFloat = 0, lam: CGFloat = 2, d: CGFloat = 1, A: CGFloat = 0, B: CGFloat = 0, squash: CGFloat = 0
 
+    /// Keyframes: brace meniscus → bead on a stretched neck → just after the snap → pill.
+    /// One smooth curve runs through them all, so the motion never stalls between stages.
+    private static let knots: [CGFloat] = [0, 0.22, 0.5, 0.62, 1]
+
     static func at(_ p: CGFloat, W: CGFloat, H: CGFloat) -> Liquid {
+        func ch(_ ys: [CGFloat]) -> CGFloat { monotone(knots, ys, p) }
         var g = Liquid()
-        if p < 0.25 {            // a film spreads along the edge and sags into a brace
-            let t = easeOut(seg(p, 0, 0.25))
-            g.S = 50 * t; g.lam = 2 + 2.5 * t; g.A = 7 * t; g.B = 7 * t; g.d = 1 + 4 * t
-        } else if p < 0.55 {     // it gathers into a bead that stretches down on a neck
-            let t = smooth(seg(p, 0.25, 0.55))
-            g.S = lerp(50, 30, t); g.lam = lerp(4.5, 4, t); g.A = lerp(7, 15, t); g.B = lerp(7, 18, t); g.d = lerp(5, 27, t)
-        } else if p < 0.66 {     // the neck thins and snaps; the drop falls a touch and rounds up
-            let t = pow(seg(p, 0.55, 0.66), 2)
-            g.S = lerp(30, 0, t); g.lam = lerp(4, 1.2, t); g.A = lerp(15, 16.5, t); g.B = lerp(18, 15.5, t); g.d = lerp(27, 30, t)
-        } else {                 // the free drop spreads into the pill, wobbling as it settles
-            let s = seg(p, 0.66, 1), e = easeOut(s)
-            let wob = 0.08 * sin(2 * .pi * 2 * s) * (1 - s) * (1 - s)
-            g.A = lerp(16.5, W / 2, e) * (1 + wob); g.B = lerp(15.5, H / 2, e) * (1 - wob)
-            g.d = lerp(30, 12 + H / 2, e); g.squash = e; g.S = 0
-        }
+        g.S = ch([0, 50, 30, 0, 0])                    // film width at the edge
+        g.lam = ch([2, 4.5, 4, 1.2, 1.2])              // how far the film reaches down
+        g.A = ch([0, 7, 15, 16.5, W / 2])              // drop half-width
+        g.B = ch([0, 7, 18, 17.5, H / 2])              // drop half-height
+        g.d = ch([1, 5, 25, 28, 12 + H / 2])           // drop centre below the edge
+        g.squash = ch([0, 0, 0, 0, 1])                 // round → capsule
+        // The freed drop wobbles once as it spreads (wider ⇄ taller), dying out as it settles.
+        let s = seg(p, 0.62, 1)
+        let wob = 0.07 * sin(2 * .pi * 1.25 * s) * (1 - s) * (1 - s)
+        g.A *= 1 + wob; g.B *= 1 - wob
         return g
     }
 
@@ -258,8 +278,8 @@ final class HUD: NSObject {
     let model = HUDModel()
     private let panel: TopPanel
     private var hideWork: DispatchWorkItem?
-    static let showTime = 0.6    // seconds for the full drip, hidden → pill
-    static let hideTime = 0.42   // seconds to draw it back up
+    static let showTime = 0.36   // seconds for the full drip, hidden → pill
+    static let hideTime = 0.26   // seconds to draw it back up
 
     // Phase animation, stepped once per display refresh only while it runs.
     private var link: CADisplayLink?

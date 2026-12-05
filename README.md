@@ -12,7 +12,9 @@ on your Mac with Apple's on-device speech model — no account, no server, no au
 
 - **Hold-to-talk:** hold **Right Option** (or Right Command), speak, release. Text appears in about 0.1–0.25 s.
 - **Pastes anywhere:** native apps, browsers, Electron apps, terminals. Your clipboard is restored afterwards.
-- **Liquid Glass droplet:** while you talk, a glass drop drips out of the notch and shows your voice level.
+- **Liquid Glass droplet:** a glass drop beads up under the notch (or the menu bar on an external display),
+  pinches off into a pill and shows your voice level while you talk.
+- **Cleaner text:** "um" and "uh" are dropped, and each dictation ends with a space so the next one doesn't run into it.
 - **Headphone-friendly:** if your default mic is a Bluetooth headset, Formant records from the Mac's
   built-in mic instead. Your headphones stay in high-quality playback mode and your music keeps playing.
 - **Lightweight:** about 16 MB of memory and ~0.1% CPU when idle. The mic is closed until you hold the key.

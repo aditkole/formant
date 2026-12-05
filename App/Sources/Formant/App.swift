@@ -197,7 +197,8 @@ final class Dictation {
             finish("empty"); return
         }
         lastText = text
-        PasteTransaction.insert(text) { [weak self] outcome, readLatency in
+        // Trailing space so the next take doesn't run into this one.
+        PasteTransaction.insert(text + " ") { [weak self] outcome, readLatency in
             guard let self else { return }
             entry["outcome"] = outcome.rawValue
             entry["paste_read_s"] = readLatency as Any
@@ -280,7 +281,7 @@ final class Dictation {
 
     func repasteLast() {
         guard let t = lastText, case .idle = phase else { return }
-        PasteTransaction.insert(t) { _, _ in }
+        PasteTransaction.insert(t + " ") { _, _ in }
     }
 }
 

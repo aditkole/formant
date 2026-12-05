@@ -55,23 +55,49 @@ final class AudioRouter: @unchecked Sendable {
 /// Transcriber results for one take.
 actor ResultLog {
     private var finals = ""
-    private var volatileText = ""
-    private let onPartial: (@Sendable (String) -> Void)?
-
-    init(onPartial: (@Sendable (String) -> Void)?) { self.onPartial = onPartial }
 
     func add(_ r: SpeechTranscriber.Result) {
-        let text = String(r.text.characters)
-        if r.isFinal { finals += text; volatileText = "" } else { volatileText = text }
-        onPartial?(Self.clean(finals + volatileText))
+        if r.isFinal { finals += String(r.text.characters) }
     }
 
     func text() -> String { Self.clean(finals) }
 
     static func clean(_ s: String) -> String {
-        var t = Substring(s)
+        var t = Substring(dropFillers(s))
         while let c = t.first, c.isWhitespace || c.isPunctuation { t = t.dropFirst() }
         return String(t).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// "um"/"uh" (and "umm", "uhh", "uhm"), with the space before and the comma around them.
+    private static let filler = try! NSRegularExpression(
+        pattern: #"(,?)\s*(?<![\w'’-])(u+h+m*|u+m+)(?![\w'’-])([,.!?]?)"#, options: .caseInsensitive)
+
+    private static let joiners: Set<String> = ["a", "an", "the", "my", "your", "his", "her", "our", "their", "its",
+        "of", "to", "for", "with", "in", "on", "at", "by", "from", "about", "into", "this", "that", "these", "those"]
+
+    /// Drops hesitation sounds without leaving stray commas or lowercase sentence starts:
+    /// "my, uh, midterm" → "my, midterm"; "clear. Um, and" → "clear. And"; "it, um." → "it."
+    static func dropFillers(_ s: String) -> String {
+        var out = s
+        for m in filler.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
+            guard let whole = Range(m.range, in: out) else { continue }
+            let ns = out as NSString
+            let lead = ns.substring(with: m.range(at: 1)), word = ns.substring(with: m.range(at: 2))
+            let trail = ns.substring(with: m.range(at: 3))
+            let before = out[..<whole.lowerBound].last
+            // Keep the trailing mark only if it still has a job: ", uh," → ","  "the uh." → "."
+            // but not after a word that can't end a phrase: "my, uh, midterm" → "my midterm".
+            let prevWord = out[..<whole.lowerBound].split(whereSeparator: { !$0.isLetter }).last?.lowercased() ?? ""
+            let keep = (!lead.isEmpty && !(trail == "," && Self.joiners.contains(prevWord)))
+                || (".!?".contains(trail) && !trail.isEmpty && before.map { !".!?".contains($0) } == true)
+            out.replaceSubrange(whole, with: keep ? trail : "")
+            // A capitalised filler started a sentence; hand the capital to the next word.
+            let at = String.Index(utf16Offset: m.range.location, in: out)
+            if word.first?.isUppercase == true, let i = out[at...].firstIndex(where: \.isLetter) {
+                out.replaceSubrange(i...i, with: out[i].uppercased())
+            }
+        }
+        return out
     }
 }
 
@@ -88,7 +114,7 @@ final class TakeSession: @unchecked Sendable {
     private var closed = false
     let builtAt = Date()
 
-    init(locale: Locale, contextualStrings: [String], onPartial: (@Sendable (String) -> Void)?) async throws {
+    init(locale: Locale, contextualStrings: [String]) async throws {
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults],
                                             attributeOptions: [])
         analyzer = SpeechAnalyzer(modules: [transcriber],
@@ -103,7 +129,7 @@ final class TakeSession: @unchecked Sendable {
             try? await analyzer.setContext(ctx)
         }
         try await analyzer.prepareToAnalyze(in: format)
-        let lg = ResultLog(onPartial: onPartial)
+        let lg = ResultLog()
         log = lg
         consumer = Task.detached(priority: .userInitiated) {
             do { for try await r in transcriber.results { await lg.add(r) } }
@@ -154,7 +180,6 @@ final class Transcriber {
     let locale: Locale
     private(set) var format: AVAudioFormat?
     var contextualStrings: [String] = []
-    var onPartial: (@Sendable (String) -> Void)?
     private var next: Task<TakeSession, Error>?
 
     init(locale: Locale) { self.locale = locale }
@@ -165,7 +190,7 @@ final class Transcriber {
         if let req = try await AssetInventory.assetInstallationRequest(supporting: [probe]) {
             try await req.downloadAndInstall()
         }
-        let s = try await TakeSession(locale: locale, contextualStrings: [], onPartial: nil)
+        let s = try await TakeSession(locale: locale, contextualStrings: [])
         format = s.format
         if let b = AVAudioPCMBuffer(pcmFormat: s.format, frameCapacity: AVAudioFrameCount(s.format.sampleRate)) {
             b.frameLength = b.frameCapacity
@@ -180,14 +205,14 @@ final class Transcriber {
     /// Build the next take's session now (call while idle).
     func prepareNext() {
         guard next == nil else { return }
-        let locale = locale, words = contextualStrings, partial = onPartial
-        next = Task { try await TakeSession(locale: locale, contextualStrings: words, onPartial: partial) }
+        let locale = locale, words = contextualStrings
+        next = Task { try await TakeSession(locale: locale, contextualStrings: words) }
     }
 
     /// The session for a new take (normally already built). Call `prepareNext()` after the take.
     func begin() async throws -> TakeSession {
-        let t = next ?? Task { [locale, contextualStrings, onPartial] in
-            try await TakeSession(locale: locale, contextualStrings: contextualStrings, onPartial: onPartial)
+        let t = next ?? Task { [locale, contextualStrings] in
+            try await TakeSession(locale: locale, contextualStrings: contextualStrings)
         }
         next = nil
         return try await t.value

@@ -55,9 +55,18 @@ final class AudioRouter: @unchecked Sendable {
 /// Transcriber results for one take.
 actor ResultLog {
     private var finals = ""
+    private var settled: [String] = []   // words of `finals`, for the live display
+    private var onWords: (@Sendable ([String]) -> Void)?
+
+    func watch(_ f: @escaping @Sendable ([String]) -> Void) { onWords = f }
 
     func add(_ r: SpeechTranscriber.Result) {
-        if r.isFinal { finals += String(r.text.characters) }
+        let text = String(r.text.characters)
+        if r.isFinal { finals += text }
+        guard let onWords else { return }
+        let words = Self.dropFillers(text).split(whereSeparator: \.isWhitespace)
+            .filter { $0.contains { $0.isLetter || $0.isNumber } }.map(String.init)
+        if r.isFinal { settled += words } else { onWords(settled + words) }
     }
 
     func text() -> String { Self.clean(finals) }
@@ -76,7 +85,7 @@ actor ResultLog {
         "of", "to", "for", "with", "in", "on", "at", "by", "from", "about", "into", "this", "that", "these", "those"]
 
     /// Drops hesitation sounds without leaving stray commas or lowercase sentence starts:
-    /// "my, uh, midterm" → "my, midterm"; "clear. Um, and" → "clear. And"; "it, um." → "it."
+    /// "bugs, uh, feel free" → "bugs, feel free"; "clear. Um, and" → "clear. And"; "it, um." → "it."
     static func dropFillers(_ s: String) -> String {
         var out = s
         for m in filler.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
@@ -86,7 +95,7 @@ actor ResultLog {
             let trail = ns.substring(with: m.range(at: 3))
             let before = out[..<whole.lowerBound].last
             // Keep the trailing mark only if it still has a job: ", uh," → ","  "the uh." → "."
-            // but not after a word that can't end a phrase: "my, uh, midterm" → "my midterm".
+            // but not after a word that can't end a phrase: "my, uh, plan" → "my plan".
             let prevWord = out[..<whole.lowerBound].split(whereSeparator: { !$0.isLetter }).last?.lowercased() ?? ""
             let keep = (!lead.isEmpty && !(trail == "," && Self.joiners.contains(prevWord)))
                 || (".!?".contains(trail) && !trail.isEmpty && before.map { !".!?".contains($0) } == true)
@@ -115,8 +124,10 @@ final class TakeSession: @unchecked Sendable {
     let builtAt = Date()
 
     init(locale: Locale, contextualStrings: [String]) async throws {
-        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults],
-                                            attributeOptions: [])
+        // fastResults updates the live words about every second instead of every four. Final text is as
+        // accurate either way (WER 3.0% vs 3.1% over the bench recordings).
+        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
+                                            reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
         analyzer = SpeechAnalyzer(modules: [transcriber],
                                   options: .init(priority: .userInitiated, modelRetention: .processLifetime))
         guard let f = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
@@ -140,6 +151,9 @@ final class TakeSession: @unchecked Sendable {
         cont = c
         try await analyzer.start(inputSequence: stream)
     }
+
+    /// Reports every word heard so far each time the model updates its guess. Call before feeding audio.
+    func watch(_ f: @escaping @Sendable ([String]) -> Void) async { await log.watch(f) }
 
     /// Thread-safe; called from the audio thread.
     func feed(_ b: AVAudioPCMBuffer) {

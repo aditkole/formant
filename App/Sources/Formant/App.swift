@@ -50,6 +50,7 @@ final class Dictation {
     private var audio: AudioCapture?
     private var sessionTask: Task<TakeSession?, Never>?
 
+    private var take = 0   // so words from an earlier take can't reach the pill
     private var tDown = 0.0
     private var tEngine: Double?
     private var targetApp: String?
@@ -107,17 +108,20 @@ final class Dictation {
             hud.show(.message("Allow the microphone — click the menu bar icon"), hideAfter: 2.5); return
         }
         phase = .recording
-        tDown = now(); tEngine = nil
+        tDown = now(); tEngine = nil; take += 1
         targetApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         hud.show(.listening)
         onChange?()
         startHeldWatch()
         // Start the mic right away; buffers wait in the router until the (normally pre-built) session attaches.
         router.detach()
-        let router = self.router, transcriber = self.transcriber
+        let router = self.router, transcriber = self.transcriber, take = self.take
         sessionTask = Task {
             do {
                 let s = try await transcriber.begin()
+                await s.watch { words in
+                    DispatchQueue.main.async { if self.take == take { self.hud.hear(words) } }
+                }
                 router.attach(s)
                 return s
             } catch {
@@ -298,7 +302,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let args = CommandLine.arguments
         Log.write("launch \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "?") args=\(args.dropFirst()) \(Permissions.summary)")
         if args.contains("--hud-demo") {
-            // Plays the HUD with a fake voice level, for screenshots: listen 2.5 s → finishing → hide.
+            // Plays the HUD with a fake voice and words arriving in bursts, as the model sends them.
+            let script = "So I was thinking about the plan for next week and I want to move the design review to Thursday afternoon then we can spend Friday morning fixing whatever comes up".split(separator: " ").map(String.init)
             let hud = HUD()
             demoHUD = hud
             hud.show(.listening)
@@ -307,10 +312,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 t += 0.05
                 MainActor.assumeIsolated {
                     hud.model.level = Float(0.02 + 0.03 * abs(sin(t * 5)))
-                    if t > 2.5 { timer.invalidate(); hud.show(.finishing); hud.hide() }
+                    if Int((t * 20).rounded()) % 20 == 0 { hud.hear(Array(script.prefix(Int(t * 3)))) }
+                    if t > 11 { timer.invalidate(); hud.show(.finishing); hud.hide() }
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { NSApp.terminate(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12.5) { NSApp.terminate(nil) }
             return
         }
         if let i = args.firstIndex(of: "--stress") {
@@ -359,21 +365,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshIcon() {
         guard let button = item?.button else { return }
-        var name = "waveform"
+        var warn = false
         var tint: NSColor?
         var dim = false
         switch dictation.phase {
         case .recording: tint = .systemRed
         case .finishing: tint = .secondaryLabelColor
         case .loading: dim = true
-        case .failed: name = "exclamationmark.triangle"
-        case .idle: if needsSetup || !dictation.hotkey.isRunning { name = "exclamationmark.triangle" }
+        case .failed: warn = true
+        case .idle: if needsSetup || !dictation.hotkey.isRunning { warn = true }
         }
-        let key = "\(name)|\(tint?.description ?? "-")|\(dim)"
+        let key = "\(warn)|\(tint?.description ?? "-")|\(dim)"
         guard key != lastIcon else { return }   // only touch the menu bar when something changed
         lastIcon = key
-        button.image = NSImage(systemSymbolName: name, accessibilityDescription: "Formant")
-        button.image?.isTemplate = true
+        button.image = warn ? NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Formant needs attention")
+            : PillIcon.image
         button.contentTintColor = tint
         button.appearsDisabled = dim
     }

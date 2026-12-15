@@ -7,57 +7,87 @@ import SwiftUI
 /// a thin film of liquid spreads along the edge and sags into a curly-brace meniscus, gathers into a
 /// bead that stretches down on a neck, pinches off (the leftover drip snaps back up), and the free
 /// drop flattens into the pill with a wobble. Hiding runs the same film backwards.
+///
+/// The pill shows voice bars; if you keep talking it widens and shows the words as they're heard
+/// (see `LiveWords`). `HUD.tick` advances everything once per display refresh and the view just
+/// draws the current values, so nothing here uses SwiftUI animations.
 @MainActor
 final class HUDModel: ObservableObject {
     enum State: Equatable { case hidden, listening, finishing, message(String) }
-    @Published var state: State = .hidden
-    @Published var level: Float = 0
-    @Published var phase: CGFloat = 0
-    @Published var anchorY: CGFloat = 32   // bottom of the notch / menu bar, from the screen top
+    var state: State = .hidden
+    var level: Float = 0         // latest mic level
+    var phase: CGFloat = 0
+    var anchorY: CGFloat = 32    // bottom of the notch / menu bar, from the screen top
+    var clock = 0.0
+    var voice: CGFloat = 0       // smoothed level, 0…1
+    var width = Spring(x: HUDModel.barsWidth)   // pill width without live words
+    var words = LiveWords()
+
+    static let barsWidth: CGFloat = 84
+    var message: String? { if case .message(let t) = state { return t }; return nil }
+    var targetWidth: CGFloat { message.map { min(380, CGFloat($0.count) * 6.6 + 34) } ?? Self.barsWidth }
+    /// Speech RMS (≈ 0.005–0.1) mapped to 0…1 on a perceptual curve.
+    var targetVoice: CGFloat { state == .listening ? CGFloat(min(1, sqrt(max(0, level)) * 3.2)) : 0 }
 }
 
 /// Cool-to-warm "aurora" palette that gives the glass some colour.
-private enum Aurora {
+enum Aurora {
     static let cyan = Color(red: 0.36, green: 0.82, blue: 1.0)
     static let violet = Color(red: 0.62, green: 0.48, blue: 1.0)
     static let pink = Color(red: 1.0, green: 0.44, blue: 0.72)
     static let gradient = LinearGradient(colors: [cyan, violet, pink], startPoint: .leading, endPoint: .trailing)
 }
 
-/// Speech RMS (≈ 0.005–0.1) mapped to 0…1 on a perceptual curve.
-private func voice(_ level: Float) -> CGFloat { CGFloat(min(1, sqrt(max(0, level)) * 3.2)) }
+/// The pill in miniature, for the menu bar: same outline, same bars.
+enum PillIcon {
+    static let image: NSImage = {
+        let size = NSSize(width: 27, height: 14)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let pill = rect.insetBy(dx: 0.6, dy: 0.6)
+            let outline = NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2)
+            outline.lineWidth = 1.2
+            outline.stroke()
+            let w: CGFloat = 1.5, pitch: CGFloat = 3
+            for (i, weight) in Bars.weights.enumerated() {
+                let h = 1.5 + 6.5 * weight
+                let x = rect.midX + (CGFloat(i) - CGFloat(Bars.weights.count - 1) / 2) * pitch - w / 2
+                NSBezierPath(roundedRect: NSRect(x: x, y: rect.midY - h / 2, width: w, height: h), xRadius: w / 2, yRadius: w / 2).fill()
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Formant"
+        return image
+    }()
+}
 
 private struct Bars: View {
-    let level: Float
+    let v: CGFloat
     let dimmed: Bool
-    private let weights: [CGFloat] = [0.45, 0.8, 1.0, 0.7, 0.4]
+    static let weights: [CGFloat] = [0.45, 0.8, 1.0, 0.7, 0.4]
 
     var body: some View {
-        let v = voice(level)
         HStack(spacing: 3.5) {
-            ForEach(weights.indices, id: \.self) { i in
-                Capsule().frame(width: 3.5, height: 4 + 13 * v * weights[i])
+            ForEach(Self.weights.indices, id: \.self) { i in
+                Capsule().frame(width: 3.5, height: 4 + 13 * v * Self.weights[i])
             }
         }
         .foregroundStyle(Aurora.gradient)
         .opacity(dimmed ? 0.4 : 1)
         .shadow(color: Aurora.violet.opacity(0.35 + 0.45 * Double(v)), radius: 3 + 4 * v)
         .frame(height: 18)
-        .animation(.easeOut(duration: 0.12), value: v)
     }
 }
 
 /// Soft coloured light inside the glass that blooms as you talk.
 private struct Glow: View {
-    let level: Float
+    let v: CGFloat
     var body: some View {
-        let v = voice(level)
         Capsule()
             .fill(Aurora.gradient)
             .opacity(0.22 + 0.38 * Double(v))
             .blur(radius: 10)
             .scaleEffect(x: 0.7 + 0.25 * v, y: 0.55 + 0.25 * v)
-            .animation(.easeOut(duration: 0.18), value: v)
     }
 }
 
@@ -140,11 +170,9 @@ private struct Droplet: Shape {
     var part: Part = .body
     var cx: CGFloat, a: CGFloat, phase: CGFloat
     var W: CGFloat, H: CGFloat
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { .init(W, H) }
-        set { W = newValue.first; H = newValue.second }
-    }
+    /// Ripples push the free pill's surface in and out.
+    struct Surface { let words: LiveWords, right: CGFloat, t: Double }
+    var ripples: Surface?
 
     /// Adds a mirror-symmetric blob: down the left side at the given heights, back up the right.
     private static func addProfile(_ p: inout Path, cx: CGFloat, ys: [CGFloat], hw: (CGFloat) -> CGFloat) {
@@ -163,7 +191,7 @@ private struct Droplet: Shape {
         switch part {
         case .highlight:   // specular glint, upper left of the drop
             guard g.A > 4 else { return p }
-            p.addEllipse(in: CGRect(x: cx - g.A * 0.68, y: cy - g.B * 0.76, width: g.A * 0.6, height: g.B * 0.36))
+            p.addEllipse(in: CGRect(x: cx - g.A + min(g.A * 0.32, 14), y: cy - g.B * 0.76, width: min(g.A * 0.6, 27), height: g.B * 0.36))
             return p
         case .caustic:     // light focused through the drop onto its lower edge
             guard g.A > 4 else { return p }
@@ -191,7 +219,15 @@ private struct Droplet: Shape {
                 Self.addProfile(&p, cx: cx, ys: ys) { y in y > end ? 0 : g.film(y, a) }
             }
             let ys = (-40...40).map { cy + g.B * sin(CGFloat($0) / 40 * .pi / 2) }
-            Self.addProfile(&p, cx: cx, ys: ys) { g.bulb($0, cy) }
+            guard let ripples else { Self.addProfile(&p, cx: cx, ys: ys) { g.bulb($0, cy) }; return p }
+            // Rippling: walk the whole outline, including the long flat edges, pushing it in and out.
+            let sides = ys.map { CGPoint(x: g.bulb($0, cy), y: $0) }
+            let flat = sides[0].x, n = max(2, Int(flat / 3))
+            let edge = (1..<n).map { flat - 2 * flat * CGFloat($0) / CGFloat(n) }
+            let pts = sides.map { CGPoint(x: cx + $0.x, y: $0.y) } + edge.map { CGPoint(x: cx + $0, y: cy + g.B) }
+                + sides.reversed().map { CGPoint(x: cx - $0.x, y: $0.y) } + edge.map { CGPoint(x: cx - $0, y: cy - g.B) }
+            p.addLines(pts.map { CGPoint(x: $0.x, y: cy + ($0.y - cy) * (1 + ripples.words.lift(ripples.right - $0.x, ripples.t) / g.B)) })
+            p.closeSubpath()
         }
         return p
     }
@@ -201,18 +237,19 @@ private struct HUDView: View {
     @ObservedObject var model: HUDModel
     static let canvas = CGSize(width: 420, height: 120)
 
-    private var message: String? { if case .message(let t) = model.state { return t }; return nil }
-
     var body: some View {
-        let a = model.anchorY, p = model.phase
+        let a = model.anchorY, p = model.phase, t = model.clock, words = model.words
         let cx = Self.canvas.width / 2
-        let fullW: CGFloat = message.map { min(380, CGFloat($0.count) * 6.6 + 34) } ?? 84
-        let fullH: CGFloat = 34
         let listening = model.state == .listening
-        let v = listening ? voice(model.level) : 0
-        let W = fullW + 5 * v, H = fullH + 2 * v
+        let v = model.voice
+        // Live words: bars slide to the left end and the pill grows with the text up to a maximum.
+        let textW = min(words.extent.x, LiveWords.maxWidth)
+        let open = clamp01(words.extent.x / 20)
+        let W = max(model.width.x, lerp(model.width.x, 16 + 32 + 10 + textW + 16, open)) + 5 * v, H = 34 + 2 * v
         let cy = a + Liquid.at(p, W: W, H: H).d
-        let shape = { (part: Droplet.Part) in Droplet(part: part, cx: cx, a: a, phase: p, W: W, H: H) }
+        let barsX = lerp(cx, cx - W / 2 + 32, open), textRight = cx + W / 2 - 16
+        let ripples = words.ripples.isEmpty ? nil : Droplet.Surface(words: words, right: textRight, t: t)
+        let shape = { (part: Droplet.Part) in Droplet(part: part, cx: cx, a: a, phase: p, W: W, H: H, ripples: ripples) }
         let content = Double(smooth(seg(p, 0.72, 0.92)))
         let tint = Aurora.cyan.opacity(0.04 + 0.08 * Double(v))   // barely-there water tint
         let h = Self.canvas.height
@@ -220,23 +257,28 @@ private struct HUDView: View {
         ZStack {
             // Coloured light inside the drop + the bars / message, clipped to the liquid.
             ZStack {
-                if message == nil {
-                    Glow(level: listening ? model.level : 0)
-                        .frame(width: fullW * 0.8, height: fullH)
+                // Clear glass alone can't carry text over a bright window, so darken it behind the words.
+                Color.black.opacity(0.5 * Double(open) * content)
+                if model.message == nil {
+                    Glow(v: v)
+                        .frame(width: W * 0.8, height: H)
                         .opacity(0.55 * max(0.3, content))
                         .position(x: cx, y: cy)
                 }
                 Group {
                     switch model.state {
                     case .listening, .finishing:
-                        Bars(level: listening ? model.level : 0, dimmed: model.state == .finishing)
+                        Bars(v: v, dimmed: !listening).position(x: barsX, y: cy)
+                        if open > 0 {
+                            LiveWordsView(words: words, t: t, left: textRight - textW, right: textRight, midY: cy)
+                                .opacity(listening ? 1 : 0.6)
+                        }
                     case .message(let t):
-                        Text(t).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+                        Text(t).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize().position(x: cx, y: cy)
                     case .hidden:
                         EmptyView()
                     }
                 }
-                .position(x: cx, y: cy)
                 .opacity(content)
             }
             .frame(width: Self.canvas.width, height: h)
@@ -260,8 +302,6 @@ private struct HUDView: View {
         )
         // Nothing shows above the edge: on an external display the liquid hangs from the menu bar.
         .mask(VStack(spacing: 0) { Color.clear.frame(height: a); Color.black })
-        .animation(.spring(response: 0.22, dampingFraction: 0.6), value: v)
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: fullW)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
@@ -281,9 +321,12 @@ final class HUD: NSObject {
     static let showTime = 0.22   // seconds for the full drip, hidden → pill
     static let hideTime = 0.2    // seconds to draw it back up
 
-    // Phase animation, stepped once per display refresh only while it runs.
+    static let wordsAfter = 2.0  // seconds of listening before the pill widens to show words
+
+    // Runs only while something is moving.
     private var link: CADisplayLink?
-    private var from: CGFloat = 0, to: CGFloat = 0, t0: CFTimeInterval = 0, duration: Double = 0
+    private var last = 0.0, listeningSince = 0.0
+    private var from: CGFloat = 0, to: CGFloat = 0, t0 = 0.0, duration = 0.0
 
     override init() {
         panel = TopPanel(contentRect: NSRect(origin: .zero, size: HUDView.canvas),
@@ -305,33 +348,53 @@ final class HUD: NSObject {
     private func animate(to target: CGFloat) {
         from = model.phase; to = target; t0 = CACurrentMediaTime()
         duration = Double(abs(target - from)) * (target > from ? Self.showTime : Self.hideTime)
-        if link == nil, let view = panel.contentView {
-            let l = view.displayLink(target: self, selector: #selector(tick(_:)))
-            l.add(to: .main, forMode: .common)
-            link = l
-        }
+    }
+
+    private func run() {
+        guard link == nil, let view = panel.contentView else { return }
+        last = CACurrentMediaTime()
+        let l = view.displayLink(target: self, selector: #selector(tick(_:)))
+        l.add(to: .main, forMode: .common)
+        link = l
     }
 
     @objc private func tick(_ l: CADisplayLink) {
-        let k = duration > 0 ? min(1, (CACurrentMediaTime() - t0) / duration) : 1
-        var tr = Transaction()
-        tr.disablesAnimations = true
-        withTransaction(tr) { model.phase = from + (to - from) * CGFloat(k) }
-        guard k >= 1 else { return }
-        l.invalidate(); link = nil
-        if to == 0 { panel.orderOut(nil); model.state = .hidden }
+        let t = CACurrentMediaTime(), dt = min(t - last, 0.05), m = model
+        last = t
+        m.clock = t
+        if m.phase != to {
+            let k = duration > 0 ? min(1, (t - t0) / duration) : 1
+            m.phase = k < 1 ? from + (to - from) * CGFloat(k) : to
+        }
+        m.voice += (m.targetVoice - m.voice) * CGFloat(1 - exp(-dt / 0.05))
+        m.width.step(to: m.targetWidth, dt: dt, speed: 18)
+        m.words.step(t, dt: dt, open: m.state == .listening && t - listeningSince >= Self.wordsAfter)
+        let hidden = m.phase == 0 && to == 0
+        if hidden { m.state = .hidden; m.words = LiveWords() }
+        m.objectWillChange.send()
+
+        let moving = m.phase != to || m.state == .listening || m.voice > 0.005 || m.words.busy
+            || !m.width.settled(at: m.targetWidth)
+        if hidden || !moving { l.invalidate(); link = nil }
+        if hidden { panel.orderOut(nil) }
     }
 
     func show(_ state: HUDModel.State, hideAfter: Double? = nil) {
         hideWork?.cancel()
-        if state == .listening { model.level = 0 }
         model.state = state
+        switch state {
+        case .listening: model.level = 0; model.words = LiveWords(); listeningSince = CACurrentMediaTime()
+        case .message: model.words.clear()
+        case .finishing, .hidden: break
+        }
         if !panel.isVisible {
             place()
             model.phase = 0
+            model.width = Spring(x: model.targetWidth)
             panel.orderFrontRegardless()
         }
-        if to != 1 || model.phase < 1 { animate(to: 1) }
+        if to != 1 { animate(to: 1) }
+        run()
         if let hideAfter {
             let w = DispatchWorkItem { [weak self] in self?.hide() }
             hideWork = w
@@ -339,10 +402,17 @@ final class HUD: NSObject {
         }
     }
 
+    /// Everything heard so far in this take.
+    func hear(_ words: [String]) {
+        guard model.state == .listening else { return }
+        model.words.hear(words, at: CACurrentMediaTime())
+    }
+
     func hide() {
         hideWork?.cancel()
-        guard panel.isVisible, to != 0 || link == nil else { return }
+        guard panel.isVisible, to != 0 else { return }
         animate(to: 0)
+        run()
     }
 
     /// Top-centre of the screen with the mouse.

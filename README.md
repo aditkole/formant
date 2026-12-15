@@ -14,6 +14,8 @@ on your Mac with Apple's on-device speech model — no account, no server, no au
 - **Pastes anywhere:** native apps, browsers, Electron apps, terminals. Your clipboard is restored afterwards.
 - **Liquid Glass droplet:** a glass drop beads up under the notch (or the menu bar on an external display),
   pinches off into a pill and shows your voice level while you talk.
+- **Live words:** keep talking for a couple of seconds and the pill widens to show the words as they're heard,
+  each one rippling in. Long dictations scroll.
 - **Cleaner text:** "um" and "uh" are dropped, and each dictation ends with a space so the next one doesn't run into it.
 - **Headphone-friendly:** if your default mic is a Bluetooth headset, Formant records from the Mac's
   built-in mic instead. Your headphones stay in high-quality playback mode and your music keeps playing.
@@ -47,7 +49,7 @@ Formant adds itself as a login item on first run; turn that off from its menu.
 
 ## Menu
 
-Click the waveform icon in the menu bar for: Paste Last Dictation, hotkey choice, microphone choice
+Click the pill icon in the menu bar for: Paste Last Dictation, hotkey choice, microphone choice
 (Automatic / System Default), Launch at Login, and Quit.
 
 ## Privacy
